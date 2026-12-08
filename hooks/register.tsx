@@ -591,11 +591,34 @@ async function endTurn($: EngineInterface, isAborted: boolean) {
   await showState($)
 }
 
+// ---- Cloud sessions ----
+//
+// In a cloud session, including a scheduled task that runs in one, the machine's `say` is not the
+// person's speaker, so the mod stays completely off there: no voice, no bar, nothing started.
+// Decided once per session, the first time it is needed.
+let isOff: boolean | null = null
+
+async function isOffHere($: EngineInterface): Promise<boolean> {
+  if (isOff !== null) return isOff
+  let off = false
+  try {
+    if ((await $.session.info()).isHosted === true) off = true
+  } catch {}
+  try {
+    const remote = await $.env.get('CLAUDE_CODE_REMOTE')
+    if (remote !== undefined && remote !== '' && remote !== '0' && remote.toLowerCase() !== 'false') off = true
+  } catch {}
+  isOff = off
+  return off
+}
+
 export const register: Register = (on, options) => {
   defaultVoice = typeof options.voice === 'string' ? options.voice : 'System default'
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
+    isOff = null
+    if (await isOffHere($)) return started
     playTag = String(await $.clock.now()) + '-' + Math.floor(Math.random() * 1e6)
     await loadVolume($)
     await listVoices($)
@@ -605,7 +628,7 @@ export const register: Register = (on, options) => {
 
   // The slider reports a level when the mouse button comes up, or an arrow key is pressed.
   on('ui.message', async ($, e, next) => {
-    if (e.element !== 'volume-slider') return next(e)
+    if (e.element !== 'volume-slider' || (await isOffHere($))) return next(e)
     const data = e.data as { level?: unknown } | null
     if (typeof data?.level !== 'number' || !Number.isFinite(data.level)) return {}
     await setVolume($, Math.max(5, Math.min(100, Math.round(data.level))), false)
@@ -613,14 +636,14 @@ export const register: Register = (on, options) => {
   })
 
   on('turn.start', async ($, e, next) => {
-    if (e.agentId === undefined) await startTurn($)
+    if (e.agentId === undefined && !(await isOffHere($))) await startTurn($)
     return next(e)
   })
 
   // Each message the model writes, as soon as it is complete: read now, and the turn waits for it.
   on('turn.step', async function* ($, e, next) {
     const result = yield* next(e)
-    if (e.agentId === undefined && result.answer) {
+    if (e.agentId === undefined && result.answer && !(await isOffHere($))) {
       try {
         await addMessage($, result.answer)
       } catch (err) {
@@ -632,7 +655,7 @@ export const register: Register = (on, options) => {
 
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
-    if (e.agentId === undefined) {
+    if (e.agentId === undefined && !(await isOffHere($))) {
       if (e.reason === 'answer' && result.text && !heard.has(result.text)) await addMessage($, result.text)
       await endTurn($, e.isAborted)
     }
@@ -640,6 +663,7 @@ export const register: Register = (on, options) => {
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (await isOffHere($)) return next(e) // cloud or unattended session: no bar
     const paused = await read($, isPaused)
     const speaking = await read($, isSpeaking)
     const active = await read($, isActive)

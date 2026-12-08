@@ -707,3 +707,28 @@ test('in a very long sentence it goes back a few words instead of to the far-off
   expect(at).toBeGreaterThan(20)
   await ui.unmount()
 })
+
+test('in a cloud session (CLAUDE_CODE_REMOTE) nothing is read and there is no bar', async ($, on) => {
+  const w = world(on)
+  on('env.get', (_: unknown, e: any) => ({ value: e.name === 'CLAUDE_CODE_REMOTE' ? 'true' : undefined }))
+  const ui = await $.ui.mount(BAR)
+  expect(await ui.find({ key: 'toggle' })).toBeFalsy()
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  const s = w.step($, reply('A1', 'A2'))
+  await s.finished
+  expect(w.said).toEqual([])
+  expect(w.isPlaying()).toBe(false)
+  await ui.unmount()
+})
+
+test('on the hosted server the mod is off too', async ($, on) => {
+  const w = world(on)
+  on('session.info', () => ({ value: { transcriptPath: '', isHosted: true } }))
+  const ui = await $.ui.mount(BAR)
+  expect(await ui.find({ key: 'toggle' })).toBeFalsy()
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  const s = w.step($, reply('A1'))
+  await s.finished
+  expect(w.said).toEqual([])
+  await ui.unmount()
+})

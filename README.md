@@ -13,6 +13,7 @@ A Claude Code mod that reads Claude's replies aloud as they appear, so you never
 - **🔊 / 🔇** mute the whole session, across replies, until you press it again. Other sessions keep talking. The icon also shows the volume: 🔈 low, 🔉 medium, 🔊 high.
 - **Volume** opens a slider in place of the dots. Click or drag it to set the volume, from 5% to 100%. If it is reading, the voice pauses for 2 seconds, then reads the sentence it stopped in again, from its start, at the new volume. Click **Volume** again to close it. The level is remembered across sessions.
 - **⚙️** opens the voices in place of the dots: your Mac's default voice and any natural Premium, Enhanced or Siri voices you have installed. Click one to use it from the next section. **Get more voices** opens the settings page where you can download more. The ⚙️ shows brighter while you have fewer than four natural voices.
+- **Off in cloud sessions.** In a cloud session, including a scheduled task that runs in one, the mod stays completely off: no voice and no bar.
 - **When Claude asks a question,** the bar steps aside for the question box and a short line under the prompt shows what the voice is doing.
 
 It uses your Mac's built-in voice, so it costs no tokens and sends nothing anywhere.
