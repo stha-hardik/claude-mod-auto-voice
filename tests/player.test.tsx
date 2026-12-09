@@ -24,11 +24,22 @@ const BAR = {
 } as const
 
 // The world beneath the mod: a clock, and a `say` that "speaks" for SPEECH_MS unless pkill stops it.
-function world(on: any, measureMs = 0, speechMs = SPEECH_MS, voiceList = VOICE_LIST, ignoresVolm: string[] = []) {
+function world(on: any, measureMs = 0, speechMs = SPEECH_MS, voiceList = VOICE_LIST, ignoresVolm: string[] = [], saved: Record<string, unknown> = {}) {
   const files = new Map<string, { text: string; voice: string | undefined }>()
   const played: { text: string; voice: string | undefined; volume: string }[] = []
   const clock = mock.clock(on)
-  mock.store(on)
+  // The plugin's store, in memory: `saved` is what it holds at the start; tests read it back from `store`.
+  const store = new Map<string, unknown>(Object.entries(saved))
+  on('store.get', (_: unknown, e: any) => ({ value: store.get(e.key) }))
+  on('store.set', (_: unknown, e: any) => {
+    store.set(e.key, JSON.parse(JSON.stringify(e.value)))
+    return { value: undefined }
+  })
+  on('store.delete', (_: unknown, e: any) => {
+    store.delete(e.key)
+    return { value: undefined }
+  })
+  on('store.keys', () => ({ value: [...store.keys()] }))
   const opened: string[] = []
   const said: { text: string; voice: string | undefined }[] = []
   let playing: (() => void)[] = []
@@ -110,6 +121,7 @@ function world(on: any, measureMs = 0, speechMs = SPEECH_MS, voiceList = VOICE_L
 
   return {
     clock,
+    store,
     said,
     played,
     texts: () => said.map(s => s.text.split(' ')[0]),
@@ -730,5 +742,60 @@ test('on the hosted server the mod is off too', async ($, on) => {
   const s = w.step($, reply('A1'))
   await s.finished
   expect(w.said).toEqual([])
+  await ui.unmount()
+})
+
+// ---- Mute is remembered per chat ----
+
+const chatWorld = (on: any, initial: string, saved: Record<string, unknown> = {}) => {
+  const w = world(on, 0, SPEECH_MS, VOICE_LIST, [], saved)
+  const current = { id: initial }
+  on('session.id', () => ({ value: current.id }))
+  return { w, current, store: w.store }
+}
+const speakOnce = async ($: any, w: any, turnId: string, text: string) => {
+  await $.turn.start({ text: 'go', turnId })
+  const s = w.step($, reply(text))
+  await w.clock.advance(SPEECH_MS * 2)
+  await s.finished
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId, reason: 'answer' })
+}
+
+test('a muted chat stays muted when you come back to it, and other chats are not muted', async ($, on) => {
+  const { w, current, store } = chatWorld(on, 'chat-A')
+  const ui = await $.ui.mount(BAR)
+  await $.turn.start({ text: 'one', turnId: 't1' })
+  await ui.press({ key: 'mute' })
+  expect(store.get('mutedChats')).toEqual(['chat-A'])
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
+
+  current.id = 'chat-B'
+  await speakOnce($, w, 't2', 'B1')
+  expect(await name(ui, 'mute')).toBe('🔊')
+  expect(w.texts()).toEqual(['B1'])
+
+  current.id = 'chat-A'
+  await speakOnce($, w, 't3', 'A1')
+  expect(await name(ui, 'mute')).toBe('🔇')
+  expect(w.texts()).toEqual(['B1'])
+  await ui.unmount()
+})
+
+test('a chat saved as muted starts muted, as after a restart', async ($, on) => {
+  const { w } = chatWorld(on, 'chat-A', { mutedChats: ['chat-A', 'chat-Z'] })
+  const ui = await $.ui.mount(BAR)
+  await speakOnce($, w, 't1', 'A1')
+  expect(w.said).toEqual([])
+  expect(await name(ui, 'mute')).toBe('🔇')
+  await ui.unmount()
+})
+
+test('unmuting forgets the chat, so it is not muted next time', async ($, on) => {
+  const { store } = chatWorld(on, 'chat-A', { mutedChats: ['chat-A', 'chat-Z'] })
+  const ui = await $.ui.mount(BAR)
+  await $.turn.start({ text: 'one', turnId: 't1' })
+  expect(await name(ui, 'mute')).toBe('🔇')
+  await ui.press({ key: 'mute' })
+  expect(store.get('mutedChats')).toEqual(['chat-Z'])
   await ui.unmount()
 })

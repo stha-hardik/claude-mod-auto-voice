@@ -15,6 +15,8 @@ const isSettingsOpen = atom({ plugin: 'auto-voice', key: 'isSettingsOpen' } as c
 const VOICE_SETTINGS = 'x-apple.systempreferences:com.apple.Accessibility-Settings.extension?SpokenContent'
 const TIP_KEY = 'voiceTipDismissed'
 const VOLUME_KEY = 'volume'
+const MUTED_KEY = 'mutedChats' // ids of the chats that are muted, newest last
+const MUTED_MAX = 300 // the oldest are forgotten past this many
 
 // System default, then up to four natural-sounding voices found on this Mac: Siri voices and the
 // Premium or Enhanced ones from System Settings. The older robotic voices are left out.
@@ -439,7 +441,7 @@ async function jumpTo($: EngineInterface, turn: number, section: number) {
   cursor = { turn, section }
   resume = { turn: -1, section: 0, word: 0 } // a jump reads the section from its start
   await update($, isPaused, () => false)
-  await update($, isMuted, () => false) // pressing play, previous or next means: read this
+  await setMuted($, false) // pressing play, previous or next means: read this
   await silence($)
   await showState($)
   const myGen = gen
@@ -484,11 +486,55 @@ async function pressPlayPause($: EngineInterface) {
   return jumpTo($, turn, isDone ? 0 : cursor.section)
 }
 
+// ---- Remembering which chats are muted ----
+//
+// Mute belongs to a chat, not to a window: the chat's id goes in a list in the plugin's store when it
+// is muted and comes out when it is unmuted, and a chat that opens again (a resume, a restart, a
+// switch back to it) is read from that list.
+let chatId: string | null = null
+let afterClear = false // the last session.end was a /clear: the chat goes on under a new id
+
+async function mutedChats($: EngineInterface): Promise<string[]> {
+  const saved = await $.store.get(MUTED_KEY).catch(() => undefined)
+  return Array.isArray(saved) ? saved.filter((id): id is string => typeof id === 'string') : []
+}
+
+async function saveMuted($: EngineInterface, id: string, muted: boolean) {
+  const rest = (await mutedChats($)).filter(other => other !== id)
+  await $.store.set(MUTED_KEY, (muted ? [...rest, id] : rest).slice(-MUTED_MAX)).catch(() => {})
+}
+
+// Sets the mute of this chat and remembers it.
+async function setMuted($: EngineInterface, muted: boolean) {
+  await update($, isMuted, () => muted)
+  if (chatId !== null) await saveMuted($, chatId, muted)
+}
+
+// Notices that the chat has changed (a start, a resume, a /clear) and takes up that chat's mute.
+async function syncChat($: EngineInterface) {
+  let id: string
+  try {
+    id = await $.session.id()
+  } catch {
+    return
+  }
+  if (id === chatId) return
+  // A /clear starts a new chat in the same window: a muted window stays muted, and the new chat remembers it.
+  const carry = afterClear && chatId !== null && (await read($, isMuted))
+  chatId = id
+  afterClear = false
+  if (carry) await saveMuted($, id, true)
+  else {
+    const wasMuted = (await mutedChats($)).includes(id)
+    await update($, isMuted, () => wasMuted)
+  }
+}
+
 // The session mute: stops this session's voice for good, across replies, until pressed again
 // (or until play, previous or next is pressed). Other sessions keep talking.
 async function pressMute($: EngineInterface) {
   const now = !(await read($, isMuted))
-  await update($, isMuted, () => now)
+  await setMuted($, now)
   if (now) await stopReading($)
   await showState($)
 }
@@ -506,7 +552,7 @@ async function setVolume($: EngineInterface, percent: number, close = true) {
   lastVolumeChange = await $.clock.now()
   await $.store.set(VOLUME_KEY, level).catch(() => {})
   if (wasMuted) {
-    await update($, isMuted, () => false)
+    await setMuted($, false)
     await showState($)
     return
   }
@@ -619,12 +665,18 @@ export const register: Register = (on, options) => {
     const started = await next(e)
     isOff = null
     if (await isOffHere($)) return started
+    await syncChat($)
     playTag = String(await $.clock.now()) + '-' + Math.floor(Math.random() * 1e6)
     await loadVolume($)
     await listVoices($)
     return started
   })
 
+
+  on('session.end', async ($, e, next) => {
+    afterClear = e.reason === 'clear'
+    return next(e)
+  })
 
   // The slider reports a level when the mouse button comes up, or an arrow key is pressed.
   on('ui.message', async ($, e, next) => {
@@ -636,7 +688,10 @@ export const register: Register = (on, options) => {
   })
 
   on('turn.start', async ($, e, next) => {
-    if (e.agentId === undefined && !(await isOffHere($))) await startTurn($)
+    if (e.agentId === undefined && !(await isOffHere($))) {
+      await syncChat($)
+      await startTurn($)
+    }
     return next(e)
   })
 
