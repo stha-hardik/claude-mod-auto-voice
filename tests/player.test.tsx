@@ -24,7 +24,7 @@ const BAR = {
 } as const
 
 // The world beneath the mod: a clock, and a `say` that "speaks" for SPEECH_MS unless pkill stops it.
-function world(on: any, measureMs = 0, speechMs = SPEECH_MS, voiceList = VOICE_LIST, ignoresVolm: string[] = [], saved: Record<string, unknown> = {}) {
+function world(on: any, measureMs = 0, speechMs = SPEECH_MS, voiceList = VOICE_LIST, ignoresVolm: string[] = [], saved: Record<string, unknown> = {}, marked: string[] = []) {
   const files = new Map<string, { text: string; voice: string | undefined }>()
   const played: { text: string; voice: string | undefined; volume: string }[] = []
   const clock = mock.clock(on)
@@ -51,6 +51,7 @@ function world(on: any, measureMs = 0, speechMs = SPEECH_MS, voiceList = VOICE_L
 
   on('process.run', async (_: unknown, e: any) => {
     const [cmd, ...args] = e.argv as string[]
+    if (cmd === 'osascript') return { value: { ...OK, stdout: JSON.stringify(marked) } }
     if (cmd === 'open') {
       opened.push(args[0] ?? '')
       return { value: OK }
@@ -829,4 +830,15 @@ test('dashes become pauses, arrows and tildes become words, wrapped lines stay o
 test('a table is read row by row without its dividers', async ($, on) => {
   const said = await spoken($, on, '| Voice | Cost |\n|---|---|\n| Siri | Free |\n\n---')
   expect(said).toBe('Voice, Cost. Siri, Free.')
+})
+
+test('a voice macOS marks as premium is offered even when its name does not say so', async ($, on) => {
+  const list = 'Samantha            en_US    # Hello! My name is Samantha.\nTara                en_IN    # Hello! My name is Tara.'
+  world(on, 0, SPEECH_MS, list, [], {}, ['Tara (English (India))|en_IN'])
+  const ui = await $.ui.mount(BAR)
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await ui.press({ key: 'settings' })
+  expect(await name(ui, 'voice-1')).toBe('Tara')
+  expect(await ui.find({ key: 'voice-2' })).toBeFalsy()
+  await ui.unmount()
 })

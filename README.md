@@ -64,7 +64,7 @@ New mods and updates first, by email: [Hardik Shrestha](https://shresthahardik.s
 
 ## Better voices
 
-Apple's natural voices are free. Open **System Settings → Accessibility → Read & Speak** (called Spoken Content on older macOS), click the **(i)** next to **System Voice**, then **Manage Voices**, and download English voices marked **Premium** or **Enhanced**. auto-voice picks them up in your next session.
+Apple's natural voices are free. Open **System Settings → Accessibility → Read & Speak** (called Spoken Content on older macOS), click the **(i)** next to **System Voice**, then **Manage Voices**, and download English voices marked **Premium** or **Enhanced**. auto-voice picks them up in your next session; open ⚙️ to choose one.
 
 ## Settings
 

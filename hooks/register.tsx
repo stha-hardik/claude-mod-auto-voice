@@ -26,18 +26,54 @@ let hasListed = false
 
 const shortName = (voice: string) => voice.replace(/\s*\(.*\)\s*$/, '')
 
+// Voices macOS itself marks Premium or Enhanced. `say` does not always put that in the name (the Tara
+// voice is listed as plain "Tara"), so the system is asked, as "name|locale".
+const ASK_NATURAL = [
+  "ObjC.import('AppKit')",
+  'const all = $.NSSpeechSynthesizer.availableVoices, out = []',
+  'for (let i = 0; i < all.count; i++) {',
+  '  const id = all.objectAtIndex(i)',
+  '  if (!/[.](premium|enhanced)([.]|$)/i.test(id.js)) continue',
+  '  const at = $.NSSpeechSynthesizer.attributesForVoice(id)',
+  "  out.push(at.objectForKey('VoiceName').js + '|' + at.objectForKey('VoiceLocaleIdentifier').js)",
+  '}',
+  'JSON.stringify(out)',
+].join('\n')
+
+async function markedNatural($: EngineInterface): Promise<Set<string>> {
+  try {
+    const out = await $.process.run(['osascript', '-l', 'JavaScript', '-e', ASK_NATURAL], { timeoutMs: 5000 })
+    const list = JSON.parse(out.stdout) as string[]
+    return new Set(list.map(entry => shortName(entry.split('|')[0] ?? '') + '|' + (entry.split('|')[1] ?? '')))
+  } catch {
+    return new Set()
+  }
+}
+
 async function listVoices($: EngineInterface) {
   if (hasListed) return
   hasListed = true
   try {
     const out = await $.process.run(['say', '-v', '?'])
-    const found: string[] = []
+    const listed: { name: string; locale: string; note: string }[] = []
     for (const line of out.stdout.split('\n')) {
       const m = line.match(/^(.+?)\s+(en_[A-Z]+)\s+#(.*)$/)
       const name = m?.[1]?.trim()
-      if (!name || found.includes(name)) continue
-      if (/\((Premium|Enhanced)\)/.test(name) || /Siri/.test(m?.[3] ?? '')) found.push(name)
+      if (name) listed.push({ name, locale: m?.[2] ?? '', note: m?.[3] ?? '' })
     }
+    const marked = await markedNatural($)
+    const key = (voice: { name: string; locale: string }) => shortName(voice.name) + '|' + voice.locale
+    const isTagged = (name: string) => /\((Premium|Enhanced)\)/.test(name)
+    const tagged = new Set(listed.filter(v => isTagged(v.name)).map(key)) // a plain twin of these is the basic one
+    const found = [
+      ...new Set(
+        listed
+          .filter(v => isTagged(v.name) || /Siri/.test(v.note) || (marked.has(key(v)) && !tagged.has(key(v))))
+          .map(v => v.name),
+      ),
+    ]
+    // A voice named in the settings is kept, natural or not, as long as this Mac has it.
+    if (!found.includes(defaultVoice) && listed.some(v => v.name === defaultVoice)) found.unshift(defaultVoice)
     voices = ['System default', ...found.slice(0, MAX_NATURAL)]
   } catch {
     hasListed = false
