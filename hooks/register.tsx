@@ -49,15 +49,46 @@ async function listVoices($: EngineInterface) {
   if (!voices.includes(defaultVoice)) defaultVoice = 'System default'
 }
 
-const toSpeech = (text: string) =>
-  text
-    .replace(/```[\s\S]*?```/g, ' code omitted. ')
+// ---- Text as it is said ----
+//
+// The voice pauses at punctuation, so the text has to carry it. A heading, a list item or a table row
+// has none of its own, and joined into one line they run together without a breath: each gets a full
+// stop. Markdown signs are taken out, but hyphens stay, so "3-4 days" and "-5" are still read right.
+const RULE_LINE = /^\s*(?:([-*_])(?:\s*\1){2,}|\|?[\s:|-]*-[\s:|-]*\|[\s:|-]*)\s*$/ // a divider, or a table's
+const ITEM_LINE = /^\s*(?:#{1,6}\s|[-*+]\s|\d+[.)]\s|\|)/ // a heading, list item or table row
+
+const sayLine = (line: string) =>
+  line
+    .replace(/^\s*(?:>\s*)+/, '')
+    .replace(/^\s*(?:#{1,6}\s+|[-*+]\s+(?:\[[ xX]\]\s+)?)/, '')
+    .replace(/^\s*\||\|\s*$/g, '')
+    .replace(/\s*\|\s*/g, ', ')
     .replace(/`([^`]*)`/g, '$1')
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/https?:\/\/\S+/g, ' link ')
-    .replace(/[#*_>|~-]+/g, ' ')
+    .replace(/https?:\/\/\S*[^\s.,;:!?)\]]/g, 'link')
+    .replace(/\s*(?:->|=>|→)\s*/g, ' to ')
+    .replace(/\s+>\s+/g, ', ')
+    .replace(/~(?=[$€£]?\d)/g, 'about ')
+    .replace(/\s*—\s*|\s+(?:–|--?)\s+/g, ', ')
+    .replace(/[*~`]+/g, '')
+    .replace(/_+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
+
+function toSpeech(text: string): string {
+  const lines = text.replace(/```[\s\S]*?```/g, ' code omitted. ').split('\n')
+  return lines
+    .map((line, i) => {
+      if (RULE_LINE.test(line)) return ''
+      const said = sayLine(line)
+      // A line that only wraps on to the next one is left open; anything that ends a thought is closed.
+      const after = lines[i + 1]
+      const isEnd = ITEM_LINE.test(line) || after === undefined || after.trim() === '' || ITEM_LINE.test(after)
+      return said !== '' && isEnd && !/[.!?:;,]["'”’)\]]*$/.test(said) ? said + '.' : said
+    })
+    .filter(Boolean)
+    .join(' ')
+}
 
 const DOTS = 62
 const SPACING = 14

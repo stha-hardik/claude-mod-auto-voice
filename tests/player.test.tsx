@@ -640,7 +640,7 @@ test('changing the volume while it reads pauses 2 seconds, then goes on from a f
   // One long sentence with no full stop: about halfway in, it goes back to its start.
   const first = resumed.replace('[[volm 0.60]] ', '').split(' ')[0]
   expect(first).toBe('A1')
-  expect(resumed.endsWith('nineteen')).toBe(true)
+  expect(resumed.endsWith('nineteen.')).toBe(true)
   expect(w.most()).toBe(1)
   // The next section is read whole, at the volume.
   await w.clock.advance(SPEECH_MS * 5)
@@ -798,4 +798,35 @@ test('unmuting forgets the chat, so it is not muted next time', async ($, on) =>
   await ui.press({ key: 'mute' })
   expect(store.get('mutedChats')).toEqual(['chat-Z'])
   await ui.unmount()
+})
+
+// ---- Text as it is said ----
+
+const spoken = async ($: any, on: any, text: string) => {
+  const w = world(on)
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  const s = w.step($, text)
+  await w.clock.advance(SPEECH_MS * 2)
+  await s.finished
+  return w.said.map(x => x.text).join(' ')
+}
+
+test('headings and list items each end with a stop, so the voice breathes between them', async ($, on) => {
+  const said = await spoken($, on, '## What changed\n\n- **Fixed** the bug\n- Updated the tests\n1. Pushed it\nThat is all')
+  expect(said).toBe('What changed. Fixed the bug. Updated the tests. 1. Pushed it. That is all.')
+})
+
+test('hyphens, ranges and minus signs are left for the voice to read', async ($, on) => {
+  const said = await spoken($, on, 'It is -5 degrees, takes 3-4 days and was built on 2026-12-18 with auto-voice.')
+  expect(said).toBe('It is -5 degrees, takes 3-4 days and was built on 2026-12-18 with auto-voice.')
+})
+
+test('dashes become pauses, arrows and tildes become words, wrapped lines stay one sentence', async ($, on) => {
+  const said = await spoken($, on, 'It works — mostly. Go to Settings > Voice and wait ~5 minutes, then old -> new and this line\nwraps on.')
+  expect(said).toBe('It works, mostly. Go to Settings, Voice and wait about 5 minutes, then old to new and this line wraps on.')
+})
+
+test('a table is read row by row without its dividers', async ($, on) => {
+  const said = await spoken($, on, '| Voice | Cost |\n|---|---|\n| Siri | Free |\n\n---')
+  expect(said).toBe('Voice, Cost. Siri, Free.')
 })
