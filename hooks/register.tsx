@@ -11,10 +11,12 @@ const isTipShown = atom({ plugin: 'auto-voice', key: 'isTipShown' } as const, fa
 const volume = atom({ plugin: 'auto-voice', key: 'volume' } as const, 1)
 const isVolumeOpen = atom({ plugin: 'auto-voice', key: 'isVolumeOpen' } as const, false)
 const isSettingsOpen = atom({ plugin: 'auto-voice', key: 'isSettingsOpen' } as const, false)
+const isAskOnly = atom({ plugin: 'auto-voice', key: 'isAskOnly' } as const, true)
 
 const VOICE_SETTINGS = 'x-apple.systempreferences:com.apple.Accessibility-Settings.extension?SpokenContent'
 const TIP_KEY = 'voiceTipDismissed'
 const VOLUME_KEY = 'volume'
+const ONLY_ASK_KEY = 'onlyReadAsk' // on: stay quiet while Claude works, and read only when it asks
 const MUTED_KEY = 'mutedChats' // ids of the chats that are muted, newest last
 const MUTED_MAX = 300 // the oldest are forgotten past this many
 
@@ -93,15 +95,83 @@ async function listVoices($: EngineInterface) {
 const RULE_LINE = /^\s*(?:([-*_])(?:\s*\1){2,}|\|?[\s:|-]*-[\s:|-]*\|[\s:|-]*)\s*$/ // a divider, or a table's
 const ITEM_LINE = /^\s*(?:#{1,6}\s|[-*+]\s|\d+[.)]\s|\|)/ // a heading, list item or table row
 
+// ---- Technical text, said plainly ----
+//
+// A path, a commit code, a long id or a shell command is not read out symbol by symbol: it is said
+// the way a person would say it. Ordinary numbers, dates, money, ranges and minus signs stay as
+// they are, for the voice to read.
+const NUMBER_WORDS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten']
+const numberWord = (n: number) => NUMBER_WORDS[n - 1] ?? String(n)
+
+const commandHead = /^(?:npm|npx|yarn|pnpm|bun|node|deno|git|gh|brew|pip3?|python3?|curl|wget|docker|kubectl|cargo|make|cd|ls|mkdir|rmdir|rm|cp|mv|cat|echo|export|sudo|pkill|say|defaults|osascript|taskpolicy|afplay)$/
+const commandSub = /^(?:plugin|mcp|config|doctor|update|install|auth|setup-token|--version|-v)$/
+
+function isShellCommand(text: string): boolean {
+  const words = text.trim().split(/\s+/).filter(Boolean)
+  if (words.length < 2) return false
+  const head = words[0] ?? ''
+  if (head === 'claude') return commandSub.test(words[1] ?? '')
+  return commandHead.test(head)
+}
+
+const COMMAND_STOP = '(?:and|or|but|then|so|to|for|with|from|in|on|at|by|of|the|a|an|is|are|was|were|be|been|being|it|this|that|these|those|will|would|can|could|should|may|might|must|do|does|did|has|have|had|if|when|while|after|before|until|because|as|than|too|also|just|now|here|there|you|your|we|our|i|me|my|he|she|they|them|his|her|their|not|no|yes|please|up|down|out|off|over|back|about|like|more|less|some|any|all|each|every|first|last|new|old)'
+// A command argument: one word, a flag or a path; no trailing punctuation goes with it.
+const COMMAND_ARG = `(?:(?!(?:${COMMAND_STOP})\\b)[A-Za-z0-9_@/:+=-](?:[A-Za-z0-9_.@/:+=-]*[A-Za-z0-9_@/+=@-])?)`
+const COMMAND_TAIL = `(?:\\s+${COMMAND_ARG})*`
+const commandWithSubs = (heads: string, subs: string) => `${heads}\\s+(?:${subs})\\b`
+const PLAIN_COMMAND = new RegExp(
+  '(?:' +
+    [
+      'claude\\s+(?:plugin|mcp|config|doctor|update|install|auth|setup-token|--version|-v)\\b',
+      commandWithSubs('npm|npx|yarn|pnpm|bun', 'install|i|add|remove|rm|uninstall|run|test|start|build|create|init|publish|pack|link|list|ls|outdated|update|upgrade|why|info|view|exec|dlx|audit|ci|config|set|deploy|prune|dedupe|patch|workspace|workspaces|login|logout|whoami|search|version|help|cache'),
+      commandWithSubs('git', 'status|commit|push|pull|add|diff|log|checkout|branch|merge|rebase|clone|fetch|reset|restore|stash|tag|remote|init|config|show|blame|cherry-pick|switch|worktree|submodule|clean|grep|mv|rm|reflog|rev-parse|shortlog|describe|ls-files|show-ref|bisect'),
+      commandWithSubs('gh', 'auth|repo|pr|issue|release|workflow|run|api|gist|org|project|secret|variable|search|status|browse|clone|config|extension|label|alias'),
+      commandWithSubs('brew', 'install|uninstall|update|upgrade|list|ls|search|info|doctor|config|services|tap|cleanup|deps|fetch|link|unlink|outdated|pin|unpin|reinstall|switch|uses|leaves'),
+      commandWithSubs('docker', 'run|build|ps|images|exec|compose|pull|push|login|logout|stop|start|rm|rmi|network|volume|container|system|inspect|tag|save|load|version|info|stats|logs|cp|commit|create|events|export|history|import|kill|pause|unpause|port|rename|restart|top|wait'),
+      commandWithSubs('kubectl', 'get|apply|describe|delete|logs|exec|create|edit|port-forward|rollout|scale|set|expose|run|explain|version|config|cluster-info|top|cp|cordon|drain|uncordon|taint|label|annotate|patch|replace|auth|api-resources|api-versions|diff|events|wait'),
+      commandWithSubs('cargo', 'build|run|test|check|clean|doc|new|init|add|remove|update|publish|install|uninstall|search|login|package|fmt|clippy|bench|tree|metadata|vendor'),
+      commandWithSubs('deno', 'run|test|bench|fmt|lint|check|info|install|uninstall|upgrade|init|repl|eval|bundle|compile|doc|task|cache|coverage|types'),
+      commandWithSubs('pip3?', 'install|uninstall|download|freeze|list|show|check|search|wheel|hash|completion|debug|help|index|inspect|config|cache'),
+      commandWithSubs('python3?', '-[A-Za-z-]+|[A-Za-z0-9_./-]+\\.py'),
+      commandWithSubs('curl', '-[A-Za-z-]+|https?://\\S+|[A-Za-z0-9-]+\\.[A-Za-z]{2,}'),
+      commandWithSubs('wget', '-[A-Za-z-]+|https?://\\S+|[A-Za-z0-9-]+\\.[A-Za-z]{2,}'),
+      commandWithSubs('pkill|osascript|afplay', '-[A-Za-z-]+|[A-Za-z0-9_./-]+'),
+    ].join('|') +
+    ')' +
+    COMMAND_TAIL,
+  'g',
+)
+
+const bareExtension = 'tsx?|jsx?|mjs|cjs|json|mdx?|py|rb|go|rs|java|kt|swift|c|h|cpp|hpp|cs|php|sh|zsh|bash|ya?ml|toml|css|scss|html?|xml|sql|txt|lock'
+const PATH_LINE = /(?<![\w./:-])(?:[A-Za-z]:)?(?:(?:~|\.{1,2})?\/)?(?:[\w.@+-]+\/)+[\w.@+-]+\.[A-Za-z][A-Za-z0-9]{0,9}:(\d+)(?:[-–](\d+))?(?::\d+)?(?![\w/])/g
+const PATH_EXT = /(?<![\w./:-])(?:(?:~|\.{1,2})?\/)?(?:[\w.@+-]+\/)+[\w.@+-]+\.[A-Za-z][A-Za-z0-9]{0,9}(?![\w/])/g
+const PATH_ABS = /(?<![\w./:-])\/(?:[\w.@+-]+\/)+[\w.@+-]+(?![\w/])/g
+const BARE_FILE = new RegExp(`(?<![\\w./@-])(?:[\\w-]+\\.)+(?:${bareExtension})(?![\\w/])`, 'g')
+const LONG_ID = /\b(?=[0-9a-f-]*[a-f])[0-9a-f]{4,}(?:-[0-9a-f]{4,})+(?:-?(?:\.{3}|…))?(?![0-9a-f])/gi
+const COMMIT_CODE = /\b(?=[0-9a-f]{7,40}\b)(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/gi
+
+const stripExt = (name: string) => name.replace(/\.[A-Za-z][A-Za-z0-9]{0,9}$/, '').replace(/\./g, ' ')
+
 const sayLine = (line: string) =>
   line
     .replace(/^\s*(?:>\s*)+/, '')
     .replace(/^\s*(?:#{1,6}\s+|[-*+]\s+(?:\[[ xX]\]\s+)?)/, '')
     .replace(/^\s*\||\|\s*$/g, '')
     .replace(/\s*\|\s*/g, ', ')
-    .replace(/`([^`]*)`/g, '$1')
+    .replace(/`([^`]*)`/g, (_: string, inner: string) => (isShellCommand(inner) ? 'a command' : inner))
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/https?:\/\/\S*[^\s.,;:!?)\]]/g, 'link')
+    .replace(PLAIN_COMMAND, 'a command')
+    .replace(PATH_LINE, (match: string, line: string, endLine: string | undefined) => {
+      const file = match.replace(/:\d+(?:[-–]\d+)?(?::\d+)?$/, '').split('/').pop() ?? ''
+      const name = stripExt(file)
+      return endLine ? `${name}, lines ${line} to ${endLine}` : `${name}, line ${line}`
+    })
+    .replace(PATH_EXT, (match: string) => stripExt(match.split('/').pop() ?? match))
+    .replace(PATH_ABS, (match: string) => match.split('/').pop() || match)
+    .replace(LONG_ID, 'an id')
+    .replace(COMMIT_CODE, 'a commit')
+    .replace(BARE_FILE, (match: string) => stripExt(match))
     .replace(/\s*(?:->|=>|→)\s*/g, ' to ')
     .replace(/\s+>\s+/g, ', ')
     .replace(/~(?=[$€£]?\d)/g, 'about ')
@@ -167,12 +237,14 @@ const MEASURE = [
 ].join('\n')
 
 // Splits a reply into sections at blank lines; short pieces join the one after them.
-function splitSections(text: string): string[] {
+// An ask announcement keeps each part as its own section, so the player can skip by part.
+function splitSections(text: string, keepPieces = false): string[] {
   const parts = text
     .replace(/```[\s\S]*?```/g, ' code omitted. ')
     .split(/\n\s*\n/)
     .map(toSpeech)
     .filter(Boolean)
+  if (keepPieces) return parts
   const out: string[] = []
   let carry = ''
   for (const part of parts) {
@@ -237,6 +309,10 @@ const RESUME_BACK_WORDS = 5 // then it goes back this many words instead,
 const RESUME_SNAP_WORDS = 5 // and up to this many more, to start just after a comma
 const SAY_START_SECONDS = 0.5 // about how long `say` takes before the first word is heard
 const heard = new Set<string>() // messages of this turn already added, so the last one is not added twice
+let chatTitleFromClassic = '' // `session_title` from the classic SessionStart hook, when it has one
+let turnTexts: string[] = [] // the model's messages this turn, for the short version in an ask
+let turnSeenTexts = new Set<string>()
+let turnAskSpoken = false // this turn's ask has been said (or queued to be said), once
 
 function lastSpoken(): number {
   for (let t = turns.length - 1; t >= 0; t -= 1) if ((turns[t]?.sections.length ?? 0) > 0) return t
@@ -335,26 +411,31 @@ const speakerIcon = (muted: boolean, level: number) =>
   muted ? '🔇' : level < 0.34 ? '🔈' : level < 0.67 ? '🔉' : '🔊'
 
 // Speaks one section and resolves when it has ended or been stopped.
+// The voice runs under a name of its own (argv[0]), so stopping this chat never stops another chat's voice.
+function sayCommand(args: string[]): string[] {
+  return ['/bin/bash', '-c', 'exec -a "$0" /usr/bin/say "$@"', 'auto-voice-say-' + playTag, ...args]
+}
+
 async function speak($: EngineInterface, text: string, voice: string | undefined, isCurrent: () => boolean) {
   if (canRunSay) {
     try {
       const level = await read($, volume)
-      const named = voice ? ['say', '-v', voice] : ['say']
+      const named = voice ? ['-v', voice] : []
       if (level >= 0.995) {
-        await $.process.run([...named, '-f', '-'], { stdin: text, timeoutMs: 600000 })
+        await $.process.run(sayCommand([...named, '-f', '-']), { stdin: text, timeoutMs: 600000 })
         hasSaid = true
         return
       }
       if (await voiceTakesVolm($, voice)) {
         if (!isCurrent()) return
-        await $.process.run([...named, '-f', '-'], { stdin: `[[volm ${level.toFixed(2)}]] ${text}`, timeoutMs: 600000 })
+        await $.process.run(sayCommand([...named, '-f', '-']), { stdin: `[[volm ${level.toFixed(2)}]] ${text}`, timeoutMs: 600000 })
         hasSaid = true
         return
       }
       fileCount += 1
       const file = '/tmp/auto-voice-play-' + playTag + '-' + fileCount + '.aiff'
       try {
-        await $.process.run([...named, '-o', file, '-f', '-'], { stdin: text, timeoutMs: 120000 })
+        await $.process.run(['say', ...named, '-o', file, '-f', '-'], { stdin: text, timeoutMs: 120000 })
         if (!isCurrent()) return
         await $.process.run(['afplay', '-v', level.toFixed(2), file], { timeoutMs: 600000 })
         hasSaid = true
@@ -379,7 +460,7 @@ async function speak($: EngineInterface, text: string, voice: string | undefined
 
 async function silence($: EngineInterface) {
   if (!canRunSay && !hasSaid) return
-  await $.process.run(['pkill', '-x', 'say']).catch(() => {})
+  await $.process.run(['pkill', '-f', 'auto-voice-say-' + playTag + '( |$)']).catch(() => {})
   await $.process.run(['pkill', '-f', '/tmp/auto-voice-play-' + playTag + '-']).catch(() => {})
 }
 
@@ -673,15 +754,22 @@ function openTurn(): number {
 }
 
 // A new message from the model: its sections join the live turn and are read if the cursor is there.
-async function addMessage($: EngineInterface, text: string) {
+async function addSections($: EngineInterface, text: string, keepPieces = false): Promise<number> {
   if (live < 0) openTurn()
   heard.add(text)
-  const sections = splitSections(text)
-  if (sections.length === 0) return
-  turns[live]?.sections.push(...sections)
-  if (cursor.turn < 0) cursor = { turn: live, section: 0 }
+  const sections = splitSections(text, keepPieces)
+  if (sections.length === 0) return -1
+  const target = live
+  turns[target]?.sections.push(...sections)
+  if (cursor.turn < 0) cursor = { turn: target, section: 0 }
   await showState($)
-  if (cursor.turn === live && !(await isQuiet($))) await pump($, gen)
+  return target
+}
+
+async function addMessage($: EngineInterface, text: string) {
+  const target = await addSections($, text)
+  if (target < 0) return
+  if (cursor.turn === target && !(await isQuiet($))) await pump($, gen)
 }
 
 async function startTurn($: EngineInterface) {
@@ -692,6 +780,9 @@ async function startTurn($: EngineInterface) {
   const turn = openTurn()
   cursor = { turn, section: 0 }
   heard.clear()
+  turnTexts = []
+  turnSeenTexts = new Set()
+  turnAskSpoken = false
   await update($, isPaused, () => false)
   await showState($)
 }
@@ -702,6 +793,274 @@ async function endTurn($: EngineInterface, isAborted: boolean) {
   live = -1
   if (isAborted) await stopReading($)
   await showState($)
+}
+
+// ---- Only read the ask ----
+//
+// With this on, nothing is read while Claude works. When the turn ends on a question, or Claude
+// stops to ask one, this chat says its name, a short version of what was done, the question and its
+// options. The ask is put into the same turns the player reads, so pause, skip and volume still work.
+
+type AskQuestion = { text: string; options: string[] }
+type AskParts = { summary: string; questions: AskQuestion[] }
+
+const withStop = (text: string) => (/[.!?]["'”’)\]]*$/.test(text.trim()) ? text.trim() : text.trim() + '.')
+const withQuestion = (text: string) => {
+  const s = text.trim()
+  if (!s) return ''
+  if (/\?["'”’)\]]*$/.test(s)) return s
+  if (/[.!]["'”’)\]]*$/.test(s)) return s.replace(/[.!](["'”’)\]]*)$/, '?$1')
+  return s + '?'
+}
+
+// A local, one-or-two-sentence summary. No model or network: it takes the first sentences the
+// voice would say anyway.
+function shortSummary(text: string): string {
+  const said = toSpeech(text).trim()
+  if (!said) return ''
+  const sentences = said.match(/[^.!?]+[.!?]+["'”’)\]]*|[^.!?]+$/g) ?? [said]
+  return sentences
+    .map(s => s.trim())
+    .filter(Boolean)
+    .slice(0, 2)
+    .join(' ')
+}
+
+function buildAnnouncement(name: string, parts: AskParts): string {
+  const out: string[] = [`The ${name} chat is asking.`]
+  const summary = parts.summary.trim()
+  if (summary) out.push(withStop(summary))
+  parts.questions.forEach((q, qi) => {
+    const question = q.text.trim()
+    if (!question) return
+    const prefix = parts.questions.length > 1 ? `Question ${numberWord(qi + 1)}:` : 'Question:'
+    out.push(`${prefix} ${withQuestion(question)}`)
+    q.options.slice(0, 4).forEach((opt, oi) => {
+      const label = opt.trim()
+      if (label) out.push(`Option ${numberWord(oi + 1)}: ${withStop(label)}`)
+    })
+  })
+  return out.join('\n\n')
+}
+
+function parseAskTool(e: any): AskParts | null {
+  const raw = Array.isArray(e?.questions) ? e.questions : Array.isArray(e?.input?.questions) ? e.input.questions : []
+  const questions: AskQuestion[] = []
+  for (const q of raw) {
+    const text = typeof q?.question === 'string' ? q.question.trim() : ''
+    if (!text) continue
+    const options = (Array.isArray(q?.options) ? q.options : [])
+      .map((o: any) => (typeof o?.label === 'string' ? o.label.trim() : ''))
+      .filter(Boolean)
+      .slice(0, 4)
+    questions.push({ text, options })
+  }
+  return questions.length > 0 ? { summary: '', questions } : null
+}
+
+function parseWrapUp(e: any): AskParts | null {
+  const ask = typeof e?.ask === 'string' ? e.ask.trim() : ''
+  if (!ask) return null // no ask: no question, so say nothing
+  const recap = typeof e?.recap === 'string' ? e.recap.trim() : ''
+  const actions = Array.isArray(e?.actions) ? e.actions : []
+  const options = actions
+    .map((a: any) => {
+      if (typeof a?.label === 'string' && a.label.trim()) return a.label.trim()
+      const action = a?.action
+      if (typeof action === 'string' && action.trim()) return action.trim().replace(/[_-]+/g, ' ')
+      if (action && typeof action === 'object') {
+        const named = action.kind ?? action.type ?? action.name
+        if (typeof named === 'string' && named.trim()) return named.trim().replace(/[_-]+/g, ' ')
+      }
+      return ''
+    })
+    .filter(Boolean)
+    .slice(0, 4)
+  return { summary: shortSummary(recap), questions: [{ text: ask, options }] }
+}
+
+const PLAIN_LIST_LINE = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.+?)\s*$/
+
+// A plain reply that ends in a question: the last paragraph or two, and any list of options after it.
+function parsePlainAsk(text: string): AskParts | null {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n')
+  let i = lines.length - 1
+  while (i >= 0 && lines[i]!.trim() === '') i -= 1
+  const options: string[] = []
+  while (i >= 0) {
+    const line = lines[i] ?? ''
+    if (line.trim() === '') {
+      let j = i - 1
+      while (j >= 0 && lines[j]!.trim() === '') j -= 1
+      if (j >= 0 && PLAIN_LIST_LINE.test(lines[j] ?? '')) {
+        i = j
+        continue
+      }
+      break
+    }
+    const item = line.match(PLAIN_LIST_LINE)
+    if (!item) break
+    options.unshift(item[1]!.trim())
+    i -= 1
+  }
+  const proseLines = lines.slice(0, i + 1)
+  const prose = proseLines.join('\n').trim()
+  if (!prose) return null
+  const nonEmpty = proseLines.filter(l => l.trim() !== '')
+  const lastLine = (nonEmpty.at(-1) ?? '').replace(/[*_`]+/g, '').trim()
+  if (!/\?["'”’)\]]*$/.test(lastLine)) return null
+
+  const blocks = prose
+    .split(/\n\s*\n/)
+    .map(b => b.trim())
+    .filter(Boolean)
+  const lastBlock = (blocks.at(-1) ?? '').replace(/[*_`]+/g, '')
+  const sentences =
+    lastBlock
+      .match(/[^.!?]+[.!?]+["'”’)\]]*|[^.!?]+$/g)
+      ?.map(s => s.trim())
+      .filter(Boolean) ?? []
+  let qStart = sentences.length
+  while (qStart > 0 && /\?["'”’)\]]*$/.test(sentences[qStart - 1] ?? '')) qStart -= 1
+  const qSentences = sentences.slice(qStart)
+  const question = (qSentences.length ? qSentences.join(' ') : lastBlock).trim()
+  const beforeInBlock = sentences.slice(0, qStart).join(' ').trim()
+  const tailBefore = (blocks.slice(-2, -1).join(' ').trim()).replace(/[*_`]+/g, '')
+  const summarySource = [tailBefore, beforeInBlock].filter(Boolean).join(' ').trim()
+  const summary = shortSummary(summarySource)
+  return { summary, questions: [{ text: question, options: options.slice(0, 4) }] }
+}
+
+function noteTurnText(text: string) {
+  if (!text || turnSeenTexts.has(text)) return
+  turnSeenTexts.add(text)
+  turnTexts.push(text)
+}
+
+async function latestCustomTitle($: EngineInterface): Promise<string> {
+  try {
+    const info = await $.session.info()
+    const path = info?.transcriptPath
+    if (!path) return ''
+    const raw = await $.fs.read(path)
+    if (typeof raw !== 'string') return ''
+    let found = ''
+    for (const line of raw.split('\n')) {
+      if (!line.includes('custom-title')) continue
+      try {
+        const row = JSON.parse(line)
+        if (row?.type === 'custom-title' && typeof row.customTitle === 'string' && row.customTitle.trim()) {
+          found = row.customTitle.trim()
+        }
+      } catch {}
+    }
+    return found
+  } catch {
+    return ''
+  }
+}
+
+const folderName = (path: string) => path.replace(/\/+$/, '').split('/').pop() ?? ''
+
+async function resolveChatName($: EngineInterface): Promise<string> {
+  const titled = await latestCustomTitle($)
+  if (titled) return titled
+  if (chatTitleFromClassic.trim()) return chatTitleFromClassic.trim()
+  try {
+    const cwd = await $.session.cwd()
+    const name = folderName(cwd)
+    if (name) return name
+  } catch {}
+  try {
+    const root = await $.session.root()
+    const name = folderName(root)
+    if (name) return name
+  } catch {}
+  return 'this'
+}
+
+// Two chats asking at once take turns: a lock directory in /tmp is made with mkdir (atomic), held
+// while this chat says its ask, and removed in a finally. A lock left by a crash is cleared when old.
+const ASK_LOCK = '/tmp/auto-voice-ask.lock'
+const ASK_LOCK_STALE_MS = 120000
+const ASK_LOCK_WAIT_MS = 180000
+
+async function acquireAskLock($: EngineInterface, valid: () => Promise<boolean>): Promise<{ ok: boolean; release: () => Promise<void> }> {
+  const started = await $.clock.now()
+  const none = async () => {}
+  for (;;) {
+    if (!(await valid())) return { ok: false, release: none }
+    let made = false
+    try {
+      const out = await $.process.run(['mkdir', ASK_LOCK], { timeoutMs: 5000 })
+      made = out.exitCode === 0
+    } catch {
+      return { ok: true, release: none } // the lock cannot be used here: speak rather than stay silent
+    }
+    if (made) {
+      return {
+        ok: true,
+        release: async () => {
+          await $.process.run(['rmdir', ASK_LOCK], { timeoutMs: 5000 }).catch(() => {})
+        },
+      }
+    }
+    try {
+      const stat: any = await ($.fs as any).stat(ASK_LOCK)
+      if (stat && typeof stat.mtimeMs === 'number' && (await $.clock.now()) - stat.mtimeMs > ASK_LOCK_STALE_MS) {
+        await $.process.run(['rmdir', ASK_LOCK], { timeoutMs: 5000 }).catch(() => {})
+        continue
+      }
+    } catch {}
+    if ((await $.clock.now()) - started > ASK_LOCK_WAIT_MS) return { ok: true, release: none }
+    await $.clock.sleep(120)
+  }
+}
+
+async function playAskSpeech($: EngineInterface, targetTurn: number, jobGen: number) {
+  const valid = async () =>
+    gen === jobGen && !(await isQuiet($)) && !(await isOffHere($))
+  if (!(await valid())) return
+  const lock = await acquireAskLock($, valid)
+  if (!lock.ok) return
+  try {
+    if (!(await valid()) || gen !== jobGen) return
+    if (cursor.turn !== targetTurn) {
+      cursor = { turn: targetTurn, section: 0 }
+    }
+    await pump($, gen)
+  } finally {
+    await lock.release()
+  }
+}
+
+async function announceAsk($: EngineInterface, parts: AskParts): Promise<void> {
+  if (!(await read($, isAskOnly))) return
+  if (await isOffHere($)) return
+  if (turnAskSpoken) return
+  turnAskSpoken = true
+  const jobGen = gen
+  const name = await resolveChatName($)
+  const announcement = buildAnnouncement(name, parts)
+  if (!announcement.trim() || gen !== jobGen) return
+  const target = await addSections($, announcement, true)
+  if (target < 0) return
+  if (await isQuiet($)) return // muted (or paused): stays silent; play can still read it later
+  void playAskSpeech($, target, jobGen).catch(err => {
+    $.ui.toast(`auto-voice: ${String(err).slice(0, 80)}`)
+  })
+}
+
+async function toggleAskOnly($: EngineInterface) {
+  const next = !(await read($, isAskOnly))
+  await update($, isAskOnly, () => next)
+  await $.store.set(ONLY_ASK_KEY, next).catch(() => {})
+  if (next) await stopReading($)
+}
+
+async function loadAskOnly($: EngineInterface) {
+  const saved = await $.store.get(ONLY_ASK_KEY).catch(() => undefined)
+  await update($, isAskOnly, () => saved !== false) // on unless turned off
 }
 
 // ---- Cloud sessions ----
@@ -735,8 +1094,15 @@ export const register: Register = (on, options) => {
     await syncChat($)
     playTag = String(await $.clock.now()) + '-' + Math.floor(Math.random() * 1e6)
     await loadVolume($)
+    await loadAskOnly($)
     await listVoices($)
     return started
+  })
+
+  // The classic hook carries the session's title when the session starts with one.
+  on('classic.SessionStart', async ($, e, next) => {
+    chatTitleFromClassic = typeof (e as any).session_title === 'string' ? (e as any).session_title.trim() : ''
+    return next(e)
   })
 
 
@@ -763,11 +1129,13 @@ export const register: Register = (on, options) => {
   })
 
   // Each message the model writes, as soon as it is complete: read now, and the turn waits for it.
+  // With only-ask on, keep the text for a summary and say nothing yet.
   on('turn.step', async function* ($, e, next) {
     const result = yield* next(e)
     if (e.agentId === undefined && result.answer && !(await isOffHere($))) {
       try {
-        await addMessage($, result.answer)
+        noteTurnText(result.answer)
+        if (!(await read($, isAskOnly))) await addMessage($, result.answer)
       } catch (err) {
         $.ui.toast(`auto-voice: ${String(err).slice(0, 80)}`)
       }
@@ -778,10 +1146,61 @@ export const register: Register = (on, options) => {
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
     if (e.agentId === undefined && !(await isOffHere($))) {
-      if (e.reason === 'answer' && result.text && !heard.has(result.text)) await addMessage($, result.text)
+      if (e.reason === 'answer') {
+        const askOnly = await read($, isAskOnly)
+        const finalText = result.text || turnTexts[turnTexts.length - 1] || ''
+        if (finalText) {
+          if (askOnly) {
+            noteTurnText(finalText)
+            if (!e.isAborted) {
+              const parts = parsePlainAsk(finalText)
+              if (parts) {
+                if (!parts.summary) {
+                  parts.summary = shortSummary(turnTexts.filter(t => t !== finalText).join('\n\n'))
+                }
+                await announceAsk($, parts)
+              }
+            }
+          } else if (result.text && !heard.has(result.text)) {
+            await addMessage($, result.text)
+          }
+        }
+      }
       await endTurn($, e.isAborted)
     }
     return result
+  })
+
+  // The two tool asks. An AskUserQuestion waits for the answer, so speak when the call appears and
+  // do not make the tool wait for the voice: `next(e)` runs alongside the announcement.
+  on('tool.call', { tool: 'AskUserQuestion' }, ($, e, next) => {
+    const pending = next(e)
+    const ev = e as any
+    if (ev.agentId === undefined) {
+      const parts = parseAskTool(ev)
+      if (parts) {
+        parts.summary = shortSummary(turnTexts.join('\n\n'))
+        void announceAsk($, parts).catch(err => {
+          $.ui.toast(`auto-voice: ${String(err).slice(0, 80)}`)
+        })
+      }
+    }
+    return pending
+  })
+
+  on('tool.call', { tool: 'mcp__ccd_turn__wrap_up' }, ($, e, next) => {
+    const pending = next(e)
+    const ev = e as any
+    if (ev.agentId === undefined) {
+      const parts = parseWrapUp(ev)
+      if (parts) {
+        if (!parts.summary) parts.summary = shortSummary(turnTexts.join('\n\n'))
+        void announceAsk($, parts).catch(err => {
+          $.ui.toast(`auto-voice: ${String(err).slice(0, 80)}`)
+        })
+      }
+    }
+    return pending
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
@@ -792,6 +1211,7 @@ export const register: Register = (on, options) => {
     const voice = (await read($, voiceChoice)) ?? defaultVoice
     const position = await read($, marker)
     const muted = await read($, isMuted)
+    const askOnly = await read($, isAskOnly)
     const tip = await read($, isTipShown)
     const level = await read($, volume)
     const icon = speakerIcon(muted, level)
@@ -842,6 +1262,13 @@ export const register: Register = (on, options) => {
                   <Text> </Text>
                 </Box>
               ))}
+              <Button
+                key="only-ask"
+                label={(askOnly ? '✓ ' : '') + 'Only read the ask'}
+                dimColor={!askOnly}
+                onPress={() => toggleAskOnly($)}
+              />
+              <Text> </Text>
               <Box flexGrow={1} />
               <Button key="tip-get" label="Get more voices" dimColor={!tip} onPress={() => openVoiceSettings($)} />
             </Box>

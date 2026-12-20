@@ -13,6 +13,7 @@ declare module 'claude-code' {
       volume: number
       isVolumeOpen: boolean
       isSettingsOpen: boolean
+      isAskOnly: boolean
     }
   }
 }
